@@ -2278,6 +2278,14 @@ pub fn bs_shader_manager_prepare_geometry(
         return;
     }
     let shader = bs_shader_manager_get_shader(e, shader_number).addr();
+    if shader == 0 && std::env::var("NV_LOCAL_MODEL_LOG").is_ok() {
+        eprintln!(
+            "local model NULL SHADER: index {:#x} (shader system ready={}), geometry name {}",
+            shader_number,
+            e.global::<u32>(GLOBAL_011F9508) != 0,
+            String::from_utf8_lossy(&e.mem.cstr(e.mem.u32(e.mem.u32(geometry + 8))))
+        );
+    }
     e.mem.set_u32(geometry + 0xc0, shader);
     e.vcall(shader, 0x50, &args![geometry]);
     let first_class = e.vcall(shader, 8, &args![]).u32() == SHADER_RTTI_012021B8;
