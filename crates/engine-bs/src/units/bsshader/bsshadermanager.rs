@@ -435,6 +435,13 @@ pub fn bs_shader_manager_get_shader(e: &mut Engine, index: u32) -> Ptr {
     if e.mem.u32(slot) != 0 {
         return Ptr::new(e.mem.u32(slot));
     }
+    if local_log::on() {
+        eprintln!(
+            "local get shader {index:#x}: slot empty, creating (creator {:?}, 1d-select {})",
+            shader_creator(index).map(|c| format!("{c:08x}")),
+            e.global::<u8>(SHADER_1D_SELECT_011F94A6)
+        );
+    }
     let tls = e.tls();
     let saved_context = e.mem.u32(tls.wrapping_add(TLS_CONTEXT));
     e.mem.set_u32(tls.wrapping_add(TLS_CONTEXT), 5);
@@ -460,6 +467,9 @@ pub fn bs_shader_manager_get_shader(e: &mut Engine, index: u32) -> Ptr {
         }
         _ => shader_creator(index).map(|create| e.call(create, &args![]).u32()),
     };
+    if local_log::on() {
+        eprintln!("local get shader {index:#x}: created {:?}", created.map(|c| format!("{c:08x}")));
+    }
     if let Some(shader) = created {
         e.call(NI_POINTER_ASSIGN_00A5F860, &args![slot, shader]);
     }
@@ -2238,7 +2248,17 @@ pub fn bs_shader_manager_prepare_geometry(
     skip: u8,
 ) {
     let mut skip = skip;
+    let watch = local_log::on() && {
+        let n = local_log::name(e, geometry);
+        n.contains("FaceGen") || n.contains("Hair")
+    };
+    if watch {
+        eprintln!("local geom {geometry:08x} {:?} vtable {}", local_log::name(e, geometry), local_log::word(e, geometry));
+    }
     let found = e.call(GET_PROPERTY, &args![geometry, 3u32]).u32();
+    if watch {
+        eprintln!("local geom   property3 {found:08x} vtable {} +1c {}", local_log::word(e, found), local_log::word(e, found + 0x1c));
+    }
     let mut property = if found != 0 && e.mem.u32(found + 0x1c).wrapping_add(1) != 0 {
         found
     } else {
@@ -2255,12 +2275,36 @@ pub fn bs_shader_manager_prepare_geometry(
         return;
     }
     let replacement = e.vcall(property, 0xb0, &args![geometry, 0u32, 1u32]).u32();
+    if watch {
+        eprintln!("local geom   replacement {replacement:08x} vtable {}", local_log::word(e, replacement));
+    }
     if replacement != 0 {
         e.call(REMOVE_PROPERTY, &args![geometry, 3u32]);
+        if watch {
+            eprintln!("local geom   removed 3");
+        }
         property = replacement;
         e.call(ATTACH_PROPERTY, &args![geometry, replacement]);
+        if watch {
+            let raw = e.vcall(replacement, 0x8c, &args![]).u32();
+            eprintln!(
+                "local geom   attached; vfn_8c raw {raw:08x} -> slot address {:08x} (holds {})",
+                geometry.wrapping_add(raw.wrapping_mul(4)).wrapping_add(0x9c),
+                local_log::word(e, geometry.wrapping_add(raw.wrapping_mul(4)).wrapping_add(0x9c))
+            );
+        }
         if e.vcall(replacement, 0x8c, &args![]).i32() <= 7 {
             let slot = e.vcall(replacement, 0x8c, &args![]).u32();
+            if watch {
+                let at = geometry.wrapping_add(slot.wrapping_mul(4)).wrapping_add(0x9c);
+                let old = local_log::peek(e, at).unwrap_or(0);
+                eprintln!(
+                    "local geom   before assign: old {old:08x} vtable {} refcount {} first bytes {:?}",
+                    local_log::word(e, old),
+                    local_log::word(e, old + 4),
+                    local_log::peek(e, old).and_then(local_log::text)
+                );
+            }
             e.call(
                 NI_POINTER_ASSIGN_0066B0D0,
                 &args![
@@ -2271,6 +2315,9 @@ pub fn bs_shader_manager_prepare_geometry(
                 ],
             );
         }
+    }
+    if watch {
+        eprintln!("local geom   assigned");
     }
     let shader_number = e.mem.u32(property + 0x58);
     if shader_number == 0 {
@@ -2283,11 +2330,21 @@ pub fn bs_shader_manager_prepare_geometry(
             "local model NULL SHADER: index {:#x} (shader system ready={}), geometry name {}",
             shader_number,
             e.global::<u32>(GLOBAL_011F9508) != 0,
-            String::from_utf8_lossy(&e.mem.cstr(e.mem.u32(e.mem.u32(geometry + 8))))
+            String::from_utf8_lossy(&e.mem.cstr(e.mem.u32(geometry + 8)))
+        );
+    }
+    if watch {
+        eprintln!(
+            "local geom   property {property:08x} shader number {shader_number:#x} shader {shader:08x} vtable {} rtti {}",
+            local_log::word(e, shader),
+            local_log::peek(e, shader).map_or("?".into(), |v| local_log::word(e, v + 8))
         );
     }
     e.mem.set_u32(geometry + 0xc0, shader);
     e.vcall(shader, 0x50, &args![geometry]);
+    if watch {
+        eprintln!("local geom   after shader+50");
+    }
     let first_class = e.vcall(shader, 8, &args![]).u32() == SHADER_RTTI_012021B8;
     let second_class = e.vcall(shader, 8, &args![]).u32() == SHADER_RTTI_01200508;
     let flag = if second_class || first_class {
@@ -2307,7 +2364,13 @@ pub fn bs_shader_manager_prepare_geometry(
     }
     let renderer = e.global::<u32>(RENDERER_OBJECT_011F4748);
     let renderer_vtable = e.mem.u32(renderer);
+    if watch {
+        eprintln!("local geom   before shader+118");
+    }
     let state = e.vcall(shader, 0x118, &args![geometry, property]).u32();
+    if watch {
+        eprintln!("local geom   state {state:08x}, telling renderer");
+    }
     let target = e.mem.u32(renderer_vtable + 0xec);
     e.call(target, &args![renderer, geometry, 0x12u32, 4u32, state]);
 }
@@ -2323,6 +2386,13 @@ pub fn bs_shader_manager_prepare_object_recurse(
     force: u8,
     skip: u8,
 ) {
+    if local_log::on() && local_log::suspect(e, object) {
+        eprintln!(
+            "local prepare recurse: BAD object {object:08x} ({:?}) vtable {}",
+            local_log::text(object),
+            local_log::word(e, object)
+        );
+    }
     if e.vcall(object, 0xc, &args![]).u32() == 0 && e.vcall(object, 0x18, &args![]).u32() == 0 {
         return;
     }
@@ -2334,10 +2404,91 @@ pub fn bs_shader_manager_prepare_object_recurse(
     while index < u32::from(e.mem.u16(object + 0xa6)) {
         let children = e.mem.u32(object + 0xa0);
         let child = e.mem.u32(children + 4 * index);
+        if child != 0 && local_log::on() && local_log::suspect(e, child) {
+            local_log::dump_node(e, object, index);
+        }
         if child != 0 {
             bs_shader_manager_prepare_object_recurse(e, child, object_type, force, skip);
         }
         index += 1;
+    }
+}
+
+/// Local only (never PR): `NV_LOCAL_MODEL_LOG=1` logging for issue #1344, where a name string's
+/// bytes reach `PrepareObject` as an object pointer.
+mod local_log {
+    use super::Engine;
+
+    pub fn on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var("NV_LOCAL_MODEL_LOG").is_ok())
+    }
+
+    pub fn peek(e: &Engine, address: u32) -> Option<u32> {
+        let mut bytes = [0u8; 4];
+        e.mem.try_read(address, &mut bytes).ok()?;
+        Some(u32::from_le_bytes(bytes))
+    }
+
+    pub fn word(e: &Engine, address: u32) -> String {
+        peek(e, address).map_or_else(|| "unmapped".into(), |v| format!("{v:08x}"))
+    }
+
+    /// The four bytes as text when all are printable ASCII.
+    pub fn text(value: u32) -> Option<String> {
+        let bytes = value.to_le_bytes();
+        bytes
+            .iter()
+            .all(|b| (0x20..0x7f).contains(b))
+            .then(|| String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// A pointer that is text, or whose vtable cannot be read.
+    pub fn suspect(e: &Engine, object: u32) -> bool {
+        match peek(e, object) {
+            None => true,
+            Some(vtable) => text(object).is_some() && !(0x0040_0000..0x0130_0000).contains(&vtable),
+        }
+    }
+
+    /// `NiObjectNET`'s name (`NiFixedString` at +8), up to 64 bytes.
+    pub fn name(e: &Engine, object: u32) -> String {
+        let Some(pointer) = peek(e, object + 8) else { return "<unmapped>".into() };
+        if pointer == 0 {
+            return "<none>".into();
+        }
+        let mut out = Vec::new();
+        for i in 0..64 {
+            let mut b = [0u8; 1];
+            if e.mem.try_read(pointer + i, &mut b).is_err() || b[0] == 0 {
+                break;
+            }
+            out.push(b[0]);
+        }
+        format!("{pointer:08x} {}", String::from_utf8_lossy(&out))
+    }
+
+    /// The node whose child slot `index` is suspect: its fields and every child slot.
+    pub fn dump_node(e: &Engine, node: u32, index: u32) {
+        let count = peek(e, node + 0xa4).map_or(0, |v| v >> 16);
+        let children = peek(e, node + 0xa0).unwrap_or(0);
+        eprintln!(
+            "local prepare recurse: BAD child slot {index} of node {node:08x} vtable {} name {:?} children {children:08x} count {count} (+a0..+a8: {} {} {})",
+            word(e, node),
+            name(e, node),
+            word(e, node + 0xa0),
+            word(e, node + 0xa4),
+            word(e, node + 0xa8)
+        );
+        for i in 0..count.min(32) {
+            let child = peek(e, children + 4 * i).unwrap_or(0);
+            eprintln!(
+                "  slot {i}: {child:08x} {:?} vtable {} name {:?}",
+                text(child),
+                word(e, child),
+                if suspect(e, child) { "-".into() } else { name(e, child) }
+            );
+        }
     }
 }
 
@@ -2429,8 +2580,21 @@ pub fn bs_shader_manager_clone_material_property_recurse(e: &mut Engine, object:
 /// object's properties (`NiAVObject::UpdateProperties`), then
 /// `PrepareObjectRecurse` with the type from `011f91ec`, `force` and `skip`.
 pub fn bs_shader_manager_prepare_object(e: &mut Engine, object: u32, force: u8, skip: u8) {
+    if local_log::on() {
+        eprintln!(
+            "local prepare: object {object:08x} vtable {} name {:?} force {force} skip {skip}",
+            local_log::word(e, object),
+            local_log::name(e, object)
+        );
+    }
     e.call(UPDATE_PROPERTIES, &args![object]);
+    if local_log::on() {
+        eprintln!("local prepare:   properties updated");
+    }
     let kind = object_type(e, object);
+    if local_log::on() {
+        eprintln!("local prepare:   type {kind:#x}");
+    }
     bs_shader_manager_prepare_object_recurse(e, object, kind, force, skip);
 }
 
