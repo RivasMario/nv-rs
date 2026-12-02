@@ -904,6 +904,18 @@ pub fn model_init_model(
         }
     }
     let root = ni_pointer_get(e, object_3d);
+    if root.is_null() && std::env::var("NV_LOCAL_MODEL_LOG").is_ok() {
+        let count = fn_0043b1e0(e, stream);
+        let first = fn_0043b200(e, stream, 0);
+        eprintln!(
+            "local model NULL ROOT: {} objects={} first={:#x} first_is_node={} thread={:?}",
+            String::from_utf8_lossy(&e.mem.cstr(name)),
+            count,
+            first.addr(),
+            !first.is_null() && e.vcall(first.addr(), 0xc, &args![]).u32() != 0,
+            std::thread::current().id()
+        );
+    }
     e.call(PREPARE_OBJECT, &args![root, force as u32, has_morpher]);
 }
 
@@ -2211,6 +2223,15 @@ pub(crate) fn queued_model_run_in_context(e: &mut Engine, this: Ptr<QueuedModel>
         if !file.is_null() {
             let name = model_file_name(e, this);
             create = e.call(BS_STREAM_LOAD, &args![stream, name, file]).bool();
+        }
+        if std::env::var("NV_LOCAL_MODEL_LOG").is_ok() {
+            let name = model_file_name(e, this);
+            eprintln!(
+                "local model log: {} file={} read={}",
+                String::from_utf8_lossy(&e.mem.cstr(name)),
+                !file.is_null(),
+                create
+            );
         }
         if create || fn_0043cf90(e, this) {
             let block = e.call(MEMORY_ALLOC, &args![0x10u32]).u32();

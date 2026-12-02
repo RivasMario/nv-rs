@@ -1342,6 +1342,8 @@ mod tests {
         assert_eq!(step_from(&last, (960, 540)), None);
         assert_eq!(step_from(&last, (970, 535)), Some((10, -5)));
         assert_eq!(step_from(&last, (970, 535)), Some((0, 0)));
+    }
+
     /// A resized framed window's `WM_SIZE` gives the size its drawing child is made to fill; a
     /// minimised one gives 0 by 0, which leaves the child as it was.
     #[test]
